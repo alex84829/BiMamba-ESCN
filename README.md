@@ -5,7 +5,7 @@ BiMamba-ESCN: Topology-Preserving Bidirectional State-Space Modeling for EEG-Bas
 Accurate assessment of disorders of consciousness (DOC), particularly distinguishing between unresponsive wakefulness syndrome (UWS) and minimally conscious state (MCS), remains challenging. We propose BiMamba-ESCN, a topology-preserving EEG framework that integrates grouped cross-attention (GCA) and gated axial state-space modeling (GASS) to jointly capture spectral–connectivity interactions and spatiotemporal dependencies. Under a strict subject-wise, leakage-free evaluation protocol, the proposed method demonstrates robust and clinically meaningful performance for EEG-based DOC assessment.
 
 ## Overall Pipeline
-<img width="4247" height="932" alt="overall_picture" src="https://github.com/user-attachments/assets/0e686c37-c8cc-4d49-87cd-93717a0eb470" />
+<img width="4449" height="1482" alt="overall_picture" src="https://github.com/user-attachments/assets/77b166dc-8c9a-4315-95cb-6e490a9d852a" />
 
 Model Components
 
