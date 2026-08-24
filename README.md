@@ -33,13 +33,13 @@ python train.py
 ```
 
 ## Citation <a name="citation"></a>
-"BiMamba-ESCN: Topology-Preserving Bidirectional State-Space Modeling for EEG-Based Assessment of Disorders of Consciousness" has been submitted to the journal Transactions on Biomedical Engineering.
+"BiMamba-ESCN: Topology-Preserving Bidirectional State-Space Modeling for EEG-Based Assessment of Disorders of Consciousness" has been submitted to the journal Biomedical Signal Processing and Control.
 
 @misc{BiMamba-ESCN,
 
   title={BiMamba-ESCN: Topology-Preserving Bidirectional State-Space Modeling for EEG-Based Assessment of Disorders of Consciousness},
 
-author={Feng Gao, Linbo Qing, Lindong Li, Li Gao},
+author={Feng Gao, Linbo Qing, Honggang Chen, Wangping Yu, Lindong Li, Li Gao, Yifan Yang, Guangyu Zong, Lei Wang, and Xi Zhu},
 
   note = {Manuscript submitted for publication},
 
