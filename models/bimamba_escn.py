@@ -17,7 +17,7 @@ class BiMambaESCN(nn.Module):
         dropout: float = 0.3,
     ):
         super().__init__()
-        self.gca = GCA(feature_dim=bands, dropout=0.0)
+        self.gca = GCA(feature_dim=bands, dropout=0.3)
         self.gass = GASS(chans=chans, bands=bands, d_model=d_model, d_state=d_state, reduction=4, fusion=fusion)
         self.head = nn.Sequential(
             nn.Flatten(),
