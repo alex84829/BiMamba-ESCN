@@ -6,7 +6,7 @@ data:
 
 training:
   n_splits: 10
-  epochs: 80
+  epochs: 120
   batch_size: 32
   val_batch_size: 64
   lr: 0.0003
@@ -15,7 +15,7 @@ training:
 
 sequence:
   seq_len: 5
-  stride: 1
+  stride: 5
   pad_last: false
 
 threshold:
