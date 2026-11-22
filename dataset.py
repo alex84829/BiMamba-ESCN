@@ -1,99 +1,243 @@
+"""Load screened EEG features for BiMamba-ESCN.
+"""
+import csv
 import os
+import re
 from dataclasses import dataclass
-from typing import Dict, Tuple, List
+from functools import lru_cache
+from pathlib import Path
+from typing import Dict, List, Tuple
 
 import numpy as np
-import pandas as pd
-
 
 DEFAULT_CHANS = 10
 DEFAULT_BANDS = 5
+NODE_ATOL = 1e-6
+_CLASS = {"UWS": 0, "MCS": 1}
+
+PATIENT_MAP_CSV = None
+MISSING_SUBJECT_ID = "require_mapping"
+
+
+def _scalar_text(d, key):
+    if key not in d:
+        return ""
+    a = np.asarray(d[key])
+    if a.size != 1:
+        raise ValueError(f"Metadata field {key!r} must contain one value, got {a.shape}.")
+    item = a.item()
+    if isinstance(item, bytes):
+        item = item.decode("utf-8")
+    return str(item).strip()
+
+
+@lru_cache(maxsize=4)
+def _read_patient_map(path, _mtime_ns):
+    result = {}
+    with open(path, encoding="utf-8-sig", newline="") as handle:
+        rows = csv.DictReader(handle)
+        if not {"record_id", "subject_id"}.issubset(rows.fieldnames or []):
+            raise ValueError("Patient map must have columns record_id,subject_id.")
+        for row in rows:
+            record, patient = [(row.get(k) or "").strip() for k in ("record_id", "subject_id")]
+            if not record or not patient or record in result:
+                raise ValueError(f"{path}:{rows.line_num}: empty ID or duplicate record_id.")
+            result[record] = patient
+    return result
+
+
+def _identity(fp, d):
+    path = Path(fp)
+    group = path.parent.name.upper()
+    tag = re.fullmatch(r"(MCS|UWS)_([^_]+)(?:_.+)?", path.stem, re.I)
+    short = re.fullmatch(r"([0-9]+)_([01])", path.stem)
+    # Cross-check every available label source; never use a conflicting label.
+    labels = []
+    if group in _CLASS:
+        labels.append(_CLASS[group])
+    if tag:
+        labels.append(_CLASS[tag[1].upper()])
+    if short:
+        labels.append(int(short[2]))
+    name, value = _scalar_text(d, "class_name").upper(), _scalar_text(d, "label")
+    if name:
+        if name not in _CLASS:
+            raise ValueError(f"{path.name}: unknown class_name {name!r}.")
+        labels.append(_CLASS[name])
+    if value:
+        if value not in ("0", "1"):
+            raise ValueError(f"{path.name}: label must be 0 (UWS) or 1 (MCS).")
+        labels.append(int(value))
+    if len(set(labels)) != 1:
+        raise ValueError(f"{path.name}: missing or conflicting class labels: {labels}.")
+    lab = labels[0]
+    record = _scalar_text(d, "record_id")
+    if not record:
+        record = (("MCS" if lab else "UWS") + "_" + short[1]) if short else path.stem
+
+    subject = _scalar_text(d, "subject_id")
+    flag = _scalar_text(d, "patient_mapping_confirmed").lower()
+    if flag not in ("", "true", "1", "false", "0"):
+        raise ValueError(f"{path.name}: invalid patient_mapping_confirmed value {flag!r}.")
+    if flag in ("false", "0"):
+        subject = ""
+    if PATIENT_MAP_CSV:
+        map_path = Path(PATIENT_MAP_CSV).expanduser().resolve()
+        mapping = _read_patient_map(str(map_path), map_path.stat().st_mtime_ns)
+        if record not in mapping:
+            raise ValueError(f"{path.name}: record_id {record!r} is missing from the patient map.")
+        if subject and mapping[record] != subject:
+            raise ValueError(f"{path.name}: confirmed subject_id conflicts with the patient map.")
+        subject = mapping[record]
+    if not subject:
+        if MISSING_SUBJECT_ID == "one_file_per_patient":
+            subject = record
+        elif MISSING_SUBJECT_ID == "legacy_filename" and tag:
+            subject = tag[1].upper() + "_" + tag[2]
+        else:
+            raise ValueError(
+                f"{path.name} (record_id={record}): no verified patient ID. Set PATIENT_MAP_CSV "
+                "or, only for a verified one-file-per-patient cohort, set "
+                "MISSING_SUBJECT_ID = 'one_file_per_patient'. Use read_feature_arrays() "
+                "to inspect one NPZ without assigning a patient ID."
+            )
+    return lab, subject, record
 
 
 def parse_label_pid_fid(fp: str) -> Tuple[int, str, str]:
-    base = os.path.basename(fp)
-    stem = os.path.splitext(base)[0]
-    parts = stem.split("_")
-    if len(parts) < 2:
-        raise ValueError(f"Bad filename; expected at least two parts like MCS_001_1: {base}")
-
-    tag = parts[0].upper()
-    if tag == "MCS":
-        lab = 1
-    elif tag == "UWS":
-        lab = 0
-    else:
-        raise ValueError(f"Unknown class prefix '{parts[0]}' in filename: {base}")
-
-    pid = f"{parts[0]}_{parts[1]}"
-    fid = stem
-    return lab, pid, fid
+    with np.load(fp, allow_pickle=False) as d:
+        return _identity(fp, d)
 
 
 def list_npz_files(folder: str) -> List[str]:
     if not os.path.isdir(folder):
         raise FileNotFoundError(f"Folder not found: {folder}")
-    return sorted(os.path.join(folder, f) for f in os.listdir(folder) if f.lower().endswith(".npz"))
+    return sorted(str(p) for p in Path(folder).iterdir() if p.is_file() and p.suffix.lower() == ".npz")
 
 
 def collect_files(mcs_dir: str, uws_dir: str):
-    mcs_files = list_npz_files(mcs_dir)
-    uws_files = list_npz_files(uws_dir)
-    files = np.array(mcs_files + uws_files, dtype=object)
+    files, labels, patients, records = [], [], [], []
+    seen_records, patient_labels = set(), {}
+    for folder, expected in ((mcs_dir, 1), (uws_dir, 0)):
+        for fp in list_npz_files(folder):
+            lab, patient, record = parse_label_pid_fid(fp)
+            if lab != expected:
+                raise ValueError(f"{fp}: label disagrees with the configured class directory.")
+            if record in seen_records:
+                raise ValueError(f"Duplicate record_id {record!r}; assign distinct IDs to different recordings.")
+            if patient in patient_labels and patient_labels[patient] != lab:
+                raise ValueError(f"Patient {patient!r} has conflicting diagnoses in this binary cohort.")
+            seen_records.add(record)
+            patient_labels[patient] = lab
+            files.append(fp)
+            labels.append(lab)
+            patients.append(patient)
+            records.append(record)
+    return (np.asarray(files, dtype=object), np.asarray(labels, dtype=np.int64),
+            np.asarray(patients, dtype=object), np.asarray(records, dtype=object))
 
-    labels_file, patients, file_ids = [], [], []
-    for fp in files:
-        lab, pid, fid = parse_label_pid_fid(fp)
-        labels_file.append(lab)
-        patients.append(pid)
-        file_ids.append(fid)
 
-    return (
-        files,
-        np.asarray(labels_file, dtype=int),
-        np.asarray(patients, dtype=object),
-        np.asarray(file_ids, dtype=object),
-    )
+def pool_pair_to_nodal_strength(x: np.ndarray, chans: int = DEFAULT_CHANS,
+                                bands: int = DEFAULT_BANDS) -> np.ndarray:
+    """Mean connectivity to the other C-1 channels in a full symmetric matrix.
+
+    Flattened matrices must use row-major (i*C+j) pair order. Ignore the
+    diagonal even if it is 1 or NaN. A genuine zero off the diagonal counts.
+    """
+    a = np.asarray(x)
+    if chans < 2:
+        raise ValueError("At least two channels are required for connectivity.")
+    if a.ndim == 3 and a.shape[1:] == (chans * chans, bands):
+        a = a.reshape(a.shape[0], chans, chans, bands)
+    if a.ndim != 4 or a.shape[1:] != (chans, chans, bands):
+        raise ValueError(f"Expected full pair matrix [E,{chans},{chans},{bands}] or "
+                         f"[E,{chans*chans},{bands}], got {a.shape}.")
+    off = np.where(np.eye(chans, dtype=bool)[None, :, :, None], 0.0, a)
+    if not np.isfinite(off).all():
+        raise ValueError("Non-finite off-diagonal connectivity.")
+    if not np.allclose(off, off.swapaxes(1, 2), atol=NODE_ATOL, rtol=0):
+        raise ValueError("Pair array must be a full symmetric matrix, not one triangle or a pair list.")
+    return (off.sum(axis=2, dtype=np.float64) / (chans - 1)).astype(np.float32)
 
 
-def pool_pair_to_nodal_strength(x: np.ndarray, chans: int = DEFAULT_CHANS, bands: int = DEFAULT_BANDS) -> np.ndarray:
-    if x.ndim != 3 or x.shape[1] != chans * chans or x.shape[2] != bands:
-        raise ValueError(f"Expected connectivity shape [n_epochs,{chans*chans},{bands}], got {x.shape}")
-    x = x.reshape(-1, chans, chans, bands)
-    return x.mean(axis=2).astype(np.float32)
+def _read_connectivity(d, name, chans, bands):
+    matrix_key = name + "_matrix"
+    if name not in d:
+        if matrix_key not in d:
+            raise KeyError(f"Neither {name!r} nor {matrix_key!r} is present.")
+        return pool_pair_to_nodal_strength(d[matrix_key], chans, bands)
+    a = d[name]
+    if a.ndim == 3 and a.shape[1:] == (chans, bands):
+        nodes = a.astype(np.float32, copy=False)           # already [E,C,F]: no averaging
+    else:
+        nodes = pool_pair_to_nodal_strength(a, chans, bands)
+    if matrix_key in d:
+        check = pool_pair_to_nodal_strength(d[matrix_key], chans, bands)
+        if nodes.shape != check.shape or not np.allclose(nodes, check, atol=NODE_ATOL, rtol=0):
+            raise ValueError(f"{name}: saved features disagree with the off-diagonal means of {matrix_key}.")
+    return nodes
+
+
+def _features(d, fp, chans, bands):
+    feats = (np.asarray(d["psd"], dtype=np.float32), np.asarray(d["de_bands"], dtype=np.float32),
+             _read_connectivity(d, "plv", chans, bands), _read_connectivity(d, "wpli", chans, bands))
+    for key, a in zip(("psd", "de_bands", "plv", "wpli"), feats):
+        if a.ndim != 3 or a.shape[1:] != (chans, bands) or a.shape[0] == 0:
+            raise ValueError(f"{fp}: {key} has shape {a.shape}; expected nonempty [E,{chans},{bands}].")
+        if a.shape[0] != feats[0].shape[0] or not np.isfinite(a).all():
+            raise ValueError(f"{fp}: {key} has mismatched epoch count or non-finite values.")
+    return feats
+
+
+def read_feature_arrays(fp, chans=DEFAULT_CHANS, bands=DEFAULT_BANDS):
+   
+    with np.load(fp, allow_pickle=False) as d:
+        return _features(d, fp, chans, bands)
+
+
+def _runs(d, n):
+    """Slices of consecutive original epochs; legacy files without indices assume continuity."""
+    if "epoch_indices" not in d:
+        if "dropped_epoch_indices" in d and d["dropped_epoch_indices"].size:
+            raise ValueError("Dropped epochs are recorded, but epoch_indices is missing.")
+        return [(0, n)] if n else []
+    ids = np.asarray(d["epoch_indices"])
+    if ids.shape != (n,) or ids.dtype.kind not in "iu":
+        raise ValueError("epoch_indices must be a 1D integer array with one index per epoch.")
+    if n and (ids[0] < 0 or np.any(ids[1:] <= ids[:-1])):
+        raise ValueError("epoch_indices must be nonnegative and strictly increasing.")
+    edges = [0, *(np.flatnonzero(np.diff(ids) != 1) + 1).tolist(), n]
+    return list(zip(edges, edges[1:])) if n else []
+
+
+@dataclass(frozen=True)
+class _RunKey:
+    # Only used between expand_files and pack_sequences_by_file for gapped records.
+    record: str
+    start: int
 
 
 def load_frames_raw(fp: str, chans: int = DEFAULT_CHANS, bands: int = DEFAULT_BANDS):
-    lab, pid, fid = parse_label_pid_fid(fp)
-
-    with np.load(fp) as d:
-        psd = d["psd"].astype(np.float32)
-        de = d["de_bands"].astype(np.float32)
-        plv = pool_pair_to_nodal_strength(d["plv"].astype(np.float32), chans=chans, bands=bands)
-        wpli = pool_pair_to_nodal_strength(d["wpli"].astype(np.float32), chans=chans, bands=bands)
-
-    for name, arr in [("psd", psd), ("de", de), ("plv", plv), ("wpli", wpli)]:
-        if arr.ndim != 3 or arr.shape[1:] != (chans, bands):
-            raise ValueError(f"{name} in {fp} has shape {arr.shape}, expected [n_epochs,{chans},{bands}]")
-
-    n = psd.shape[0]
-    if not (de.shape[0] == plv.shape[0] == wpli.shape[0] == n):
-        raise ValueError(f"Feature epoch counts differ in {fp}")
-
-    y = np.full(n, lab, dtype=np.int64)
-    pid_arr = np.array([pid] * n, dtype=object)
-    fid_arr = np.array([fid] * n, dtype=object)
-    return psd, de, plv, wpli, y, pid_arr, fid_arr
+    with np.load(fp, allow_pickle=False) as d:
+        lab, patient, record = _identity(fp, d)
+        feats = _features(d, fp, chans, bands)
+        n = len(feats[0])
+        runs = _runs(d, n)
+    fid = np.full(n, record, dtype=object)
+    if len(runs) > 1:
+        for first, last in runs:
+            fid[first:last].fill(_RunKey(record, first))
+    return (*feats, np.full(n, lab, dtype=np.int64), np.full(n, patient, dtype=object), fid)
 
 
 def expand_files(file_subset: np.ndarray, chans: int = DEFAULT_CHANS, bands: int = DEFAULT_BANDS):
-    """Expand file-level samples to epoch-level arrays."""
-    lists = [[] for _ in range(7)]
+    columns = [[] for _ in range(7)]
     for fp in file_subset:
-        items = load_frames_raw(fp, chans=chans, bands=bands)
-        for k, value in enumerate(items):
-            lists[k].append(value)
-    return [np.concatenate(x, axis=0) for x in lists]
+        for col, a in zip(columns, load_frames_raw(fp, chans, bands)):
+            col.append(a)
+    if not columns[0]:
+        raise ValueError("The file subset is empty.")
+    return [np.concatenate(col, axis=0) for col in columns]
 
 
 @dataclass
@@ -121,112 +265,80 @@ class FoldNormalizer:
             self.transform_one(wpli, "wpli"),
         )
 
+def _window_ranges(n, seq_len, stride, pad_last):
+    if not all(isinstance(x, (int, np.integer)) and x >= 1 for x in (seq_len, stride)):
+        raise ValueError("seq_len and stride must be positive integers.")
+    for start in range(0, n, stride):
+        stop = start + seq_len
+        if stop <= n:
+            yield start, stop
+        else:
+            if pad_last:
+                yield start, n
+            break
 
-def pack_sequences_by_file(psd, de, plv, wpli, y, pid, fid, seq_len=5, stride=1, pad_last=False):
-    psd = np.asarray(psd)
-    de = np.asarray(de)
-    plv = np.asarray(plv)
-    wpli = np.asarray(wpli)
-    y = np.asarray(y).astype(int)
-    pid = np.asarray(pid, dtype=object)
-    fid = np.asarray(fid, dtype=object)
 
-    out_psd, out_de, out_plv, out_wpli = [], [], [], []
+def pack_sequences_by_file(psd, de, plv, wpli, y, pid, fid, seq_len=5, stride=None, pad_last=False):
+    """Window each continuous run. The training YAML can override length/stride/padding."""
+    stride = seq_len if stride is None else stride
+    features = [np.asarray(a) for a in (psd, de, plv, wpli)]
+    y, pid, fid = np.asarray(y), np.asarray(pid, dtype=object), np.asarray(fid, dtype=object)
+    if (y.ndim != 1 or pid.shape != y.shape or fid.shape != y.shape or
+            any(a.ndim != 3 or a.shape != features[0].shape or len(a) != len(y) for a in features)):
+        raise ValueError("Epoch features [E,C,F], labels, patient IDs and recording IDs must align.")
+    groups, owners = {}, {}
+    for i, key in enumerate(fid):
+        record = key.record if isinstance(key, _RunKey) else key
+        owner = (pid[i], y[i])
+        if record in owners and owners[record] != owner:
+            raise ValueError(f"Mixed patient IDs or labels within recording {record!r}.")
+        owners[record] = owner
+        groups.setdefault(key, []).append(i)
+    out = [[] for _ in features]
     out_y, out_pid, out_fid = [], [], []
-
-    for file_id in pd.unique(fid):
-        idx = np.where(fid == file_id)[0]
-        if idx.size == 0:
-            continue
-
-        psd_f, de_f, plv_f, wpli_f = psd[idx], de[idx], plv[idx], wpli[idx]
-        y_f, pid_f = y[idx], pid[idx]
-
-        if np.unique(y_f).size != 1:
-            raise ValueError(f"Mixed labels within file {file_id}")
-
-        n = psd_f.shape[0]
-        if n < seq_len and not pad_last:
-            continue
-
-        start = 0
-        while start < n:
-            end = start + seq_len
-            if end <= n:
-                sl = slice(start, end)
-                out_psd.append(psd_f[sl])
-                out_de.append(de_f[sl])
-                out_plv.append(plv_f[sl])
-                out_wpli.append(wpli_f[sl])
-                out_y.append(int(y_f[0]))
-                out_pid.append(pid_f[0])
-                out_fid.append(file_id)
-            else:
-                if not pad_last:
-                    break
-                need = end - n
-                out_psd.append(np.concatenate([psd_f[start:n], np.repeat(psd_f[-1][None, ...], need, axis=0)], axis=0))
-                out_de.append(np.concatenate([de_f[start:n], np.repeat(de_f[-1][None, ...], need, axis=0)], axis=0))
-                out_plv.append(np.concatenate([plv_f[start:n], np.repeat(plv_f[-1][None, ...], need, axis=0)], axis=0))
-                out_wpli.append(np.concatenate([wpli_f[start:n], np.repeat(wpli_f[-1][None, ...], need, axis=0)], axis=0))
-                out_y.append(int(y_f[0]))
-                out_pid.append(pid_f[0])
-                out_fid.append(file_id)
-                break
-            start += stride
-
-    if len(out_y) == 0:
-        raise RuntimeError("No sequences were created. Check SEQ_LEN, SEQ_STRIDE, and file lengths.")
-
-    return (
-        np.stack(out_psd, axis=0).astype(np.float32),
-        np.stack(out_de, axis=0).astype(np.float32),
-        np.stack(out_plv, axis=0).astype(np.float32),
-        np.stack(out_wpli, axis=0).astype(np.float32),
-        np.asarray(out_y, dtype=np.int64),
-        np.asarray(out_pid, dtype=object),
-        np.asarray(out_fid, dtype=object),
-    )
+    for key, rows in groups.items():
+        record = key.record if isinstance(key, _RunKey) else key
+        patient, label = owners[record]
+        rows = np.asarray(rows, dtype=np.intp)
+        for start, stop in _window_ranges(len(rows), seq_len, stride, pad_last):
+            use = rows[start:stop]
+            if len(use) < seq_len:
+                use = np.pad(use, (0, seq_len - len(use)), mode="edge")
+            for col, a in zip(out, features):
+                col.append(a[use])
+            out_y.append(label)
+            out_pid.append(patient)
+            out_fid.append(record)
+    if not out_y:
+        raise RuntimeError("No sequences: check length, stride and continuous run lengths.")
+    return (*(np.stack(col).astype(np.float32, copy=False) for col in out),
+            np.asarray(out_y, dtype=np.int64), np.asarray(out_pid, dtype=object),
+            np.asarray(out_fid, dtype=object))
 
 
 def count_sequences_from_n_epochs(n_epochs: int, seq_len: int, stride: int, pad_last: bool) -> int:
-    n = int(n_epochs)
-    if n <= 0:
-        return 0
-    cnt = 0
-    start = 0
-    while start < n:
-        end = start + seq_len
-        if end <= n:
-            cnt += 1
-        else:
-            if pad_last:
-                cnt += 1
-            break
-        start += stride
-    return cnt
+    """Count windows for ONE contiguous run of n_epochs."""
+    return sum(1 for _ in _window_ranges(int(n_epochs), seq_len, stride, pad_last))
 
 
 def estimate_max_sequences_per_pid(files, seq_len, stride, pad_last):
-    pid2count = {}
-    fid2count = {}
+    pid2count, fid2count = {}, {}
     for fp in files:
-        _, pid, fid = parse_label_pid_fid(fp)
-        with np.load(fp) as d:
-            n_epochs = int(d["psd"].shape[0])
-        n_seq = count_sequences_from_n_epochs(n_epochs, seq_len, stride, pad_last)
-        pid2count[pid] = pid2count.get(pid, 0) + n_seq
-        fid2count[fid] = n_seq
-
-    counts = np.array(list(pid2count.values()), dtype=int)
-    stats = {
-        "pid_min": int(counts.min()) if len(counts) else 0,
-        "pid_med": int(np.median(counts)) if len(counts) else 0,
-        "pid_max": int(counts.max()) if len(counts) else 0,
-        "n_pid": int(len(counts)),
-        "fid_min": int(min(fid2count.values())) if len(fid2count) else 0,
-        "fid_med": int(np.median(list(fid2count.values()))) if len(fid2count) else 0,
-        "fid_max": int(max(fid2count.values())) if len(fid2count) else 0,
-        "n_fid": int(len(fid2count)),
-    }
+        with np.load(fp, allow_pickle=False) as d:
+            _, patient, record = _identity(fp, d)
+            runs = _runs(d, len(d["psd"]))
+        if record in fid2count:
+            raise ValueError(f"Duplicate record_id {record!r}.")
+        count = sum(count_sequences_from_n_epochs(b-a, seq_len, stride, pad_last) for a, b in runs)
+        fid2count[record] = count
+        pid2count[patient] = pid2count.get(patient, 0) + count
+    stats = {}
+    for name, values in (("pid", list(pid2count.values())), ("fid", list(fid2count.values()))):
+        stats[name + "_min"] = min(values, default=0)
+        stats[name + "_med"] = int(np.median(values)) if values else 0
+        stats[name + "_max"] = max(values, default=0)
+        stats["n_" + name] = len(values)
     return stats["pid_max"], stats, pid2count
+
+
+
