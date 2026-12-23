@@ -1,8 +1,4 @@
 """Dataset utilities for BiMamba-ESCN.
-
-This module combines feature loading, patient/record validation, fold-specific
-normalization, and sequence construction. It does not fit normalization on
-held-out patients: callers must fit FoldNormalizer using training records only.
 """
 from __future__ import annotations
 
