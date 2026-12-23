@@ -1,0 +1,55 @@
+# BiMamba-ESCN default configuration
+
+data:
+  mcs_dir: "D:/pythonproject/MCA/new test/data/deal well data_SCREENED_NPZ/MCS"
+  uws_dir: "D:/pythonproject/MCA/new test/data/deal well data_SCREENED_NPZ/UWS"
+
+training:
+  n_splits: 10
+  epochs: 120
+  batch_size: 32
+  val_batch_size: 64
+  lr: 0.0003
+  weight_decay: 0.0001
+  seed: 42
+
+sequence:
+  seq_len: 5
+  stride: 5
+  pad_last: false
+
+threshold:
+  grid_n: 400
+  fallback: 0.5
+
+vote:
+  repeat: 50
+  k_base: [2, 4, 8, 16]
+
+model:
+  chans: 10
+  bands: 5
+  d_state: 32
+  d_model: 64
+  fusion: "mean"
+  num_classes: 2
+  dropout: 0.3
+
+features:
+  ch_names: [F3, F4, T7, T8, O1, O2, C3, C4, P3, P4]
+  band_names: [delta, theta, alpha, beta, gamma]
+  band_edges_hz: [[1, 4], [4, 8], [8, 13], [13, 30], [30, 45]]
+  sfreq: 256
+  epoch_duration_seconds: 2
+
+inference:
+  # Set the local path, e.g. 'D:/your_model/best.pt', or use --checkpoint
+  checkpoint: null
+  # Leave these null if embedded in the checkpoint. No fitting on prediction data.
+  normalizer: null
+  threshold: null
+  batch_size: 64
+  device: auto
+
+# Use record_id if a verified subject_id is absent. Valid only for one NPZ per person.
+one_file_per_patient: true
