@@ -33,11 +33,11 @@ python train.py
 ```
 
 ## Citation <a name="citation"></a>
-"BiMamba-ESCN: Topology-Preserving Bidirectional State-Space Modeling for EEG-Based Assessment of Disorders of Consciousness" has been submitted to the journal Neurocomputing.
+"BiMamba-ESCN: Channel-Aligned Spectral–Connectivity Fusion with Bidirectional Axial State-Space Modeling for EEG-Based Assessment of Disorders of Consciousness" has been submitted to the journal Neurocomputing.
 
 @misc{BiMamba-ESCN,
 
-  title={BiMamba-ESCN: Topology-Preserving Bidirectional State-Space Modeling for EEG-Based Assessment of Disorders of Consciousness},
+  title={BiMamba-ESCN: Channel-Aligned Spectral–Connectivity Fusion with Bidirectional Axial State-Space Modeling for EEG-Based Assessment of Disorders of Consciousness},
 
 author={Feng Gao, Linbo Qing, Honggang Chen, Wangping Yu, Lindong Li, Li Gao, Yifan Yang, Guangyu Zong, Lei Wang, and Xi Zhu},
 
