@@ -9,11 +9,9 @@ Distinguishing unresponsive wakefulness syndrome (UWS) from minimally conscious 
 
 Model Components
 
-1.GCA: Topology-preserving cross-attention for structured fusion of spectral (PSD/DE) and connectivity (PLV/wPLI) features.
-
-2.GASS: Bidirectional state-space modeling along channel and temporal axes with adaptive gating.
-
-3.Topology Design: Maintains channel–frequency structure throughout the pipeline for physiologically meaningful representation.
+1. GCA: Channel-aligned cross-attention fusion of spectral (PSD/DE) and connectivity (PLV/wPLI) features.
+2. 
+3. GASS: Bidirectional axial state-space modeling along channel and temporal axes with adaptive channel and frequency-band gating.
 
 ## Usage
 
