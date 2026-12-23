@@ -88,7 +88,7 @@ def groupwise_majority_vote(y_true_unit, y_prob_unit, group_ids, threshold=0.5):
         elif pos_votes < n / 2:
             pred = 0
         else:
-            pred = int(p_mean >= threshold)
+            pred = 0  # Tie assigned to UWS
 
         y_true_g.append(yy)
         y_pred_g.append(pred)
@@ -97,7 +97,7 @@ def groupwise_majority_vote(y_true_unit, y_prob_unit, group_ids, threshold=0.5):
 
     y_true_g = np.asarray(y_true_g, dtype=int)
     y_pred_g = np.asarray(y_pred_g, dtype=int)
-    metrics = compute_basic_metrics(y_true_g, y_pred_g, y_prob=None)
+    metrics = compute_basic_metrics(y_true_g, y_pred_g, y_prob=np.asarray(p_means, dtype=float))
 
     agg = pd.DataFrame(
         {
